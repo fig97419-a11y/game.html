@@ -1,0 +1,611 @@
+﻿```html
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Новогодние мини-игры</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0;height:100%;overflow:hidden}
+  body{font-family:system-ui,-apple-system,sans-serif;background:#0b1a2b;color:#fff;
+       display:flex;flex-direction:column;align-items:center;justify-content:center;touch-action:none}
+  #hud{position:fixed;top:0;left:0;right:0;padding:10px 14px;display:flex;justify-content:space-between;
+       align-items:center;background:rgba(0,0,0,.35);z-index:10;font-size:14px}
+  #hud b{color:#2ecc71}
+  canvas{background:#0f2438;border-radius:12px;max-width:100%;max-height:100%}
+  .screen{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+          padding:24px;text-align:center;background:#0b1a2b;z-index:20}
+  .screen h1{font-size:22px;margin:0 0 12px}
+  .screen p{opacity:.8;line-height:1.5;margin:6px 0;font-size:15px}
+  button{padding:13px 26px;border-radius:10px;border:none;background:#2ecc71;color:#000;
+         font-weight:700;cursor:pointer;font-size:16px;margin-top:16px}
+  button:active{transform:scale(.97)}
+  .em{font-size:56px;margin-bottom:8px}
+  #puzzleGrid{display:grid;gap:2px;margin-top:14px;border-radius:10px;overflow:hidden;
+              background:#2a4a6b;padding:2px}
+  #puzzleGrid div{background-size:cover;background-position:center;cursor:pointer;
+                  aspect-ratio:1/1;transition:transform .15s}
+  #puzzleGrid div.sel{outline:3px solid #2ecc71;transform:scale(.95)}
+  #fileInput{display:none}
+</style>
+</head>
+<body>
+
+<div id="hud" style="display:none">
+  <span>Уровень <b id="lvl">1</b> / 3</span>
+  <span id="timer">0.0 с</span>
+</div>
+
+<!-- ЭКРАН СТАРТА -->
+<div class="screen" id="startScreen">
+  <div class="em">🎄</div>
+  <h1>Новогодние мини-игры</h1>
+  <p>Три уровня:</p>
+  <p>1. Наклоняй телефон — проведи снежинку через лабиринт</p>
+  <p>2. Собери пазл из своего фото</p>
+  <p>3. Поворачивай трубы — проведи горячую воду домой</p>
+  <button onclick="startLevel1()">Начать</button>
+</div>
+
+<!-- ЭКРАН ПОБЕДЫ -->
+<div class="screen" id="winScreen" style="display:none">
+  <div class="em">🎉</div>
+  <h1>Все уровни пройдены!</h1>
+  <p id="winTime"></p>
+  <button onclick="location.reload()">Ещё раз</button>
+</div>
+
+<!-- ЭКРАН "ДАЛЕЕ" -->
+<div class="screen" id="nextScreen" style="display:none">
+  <div class="em">✅</div>
+  <h1 id="nextTitle">Уровень пройден</h1>
+  <button id="nextBtn">Далее →</button>
+</div>
+
+<canvas id="cv" style="display:none"></canvas>
+
+<script>
+/* =========================================================
+   УРОВЕНЬ 1: Наклон телефона → снежинка через лабиринт
+   ========================================================= */
+
+const L1 = {
+  walls: [
+    // [x, y, w, h] — координаты в % от канваса
+    [0, 0, 100, 4], [0, 96, 100, 4], [0, 0, 4, 100], [96, 0, 4, 100],
+    [4, 20, 40, 3], // горизонтальная стена
+    [56, 20, 40, 3],
+    [4, 40, 3, 30], // вертикальная
+    [30, 55, 40, 3],
+    [75, 40, 3, 30],
+    [4, 70, 25, 3],
+    [40, 70, 40, 3]
+  ],
+  start: { x: 14, y: 12 },
+  goal: { x: 86, y: 88 },
+  R: 2.2 // радиус снежинки в %
+};let canvas, ctx, W, H, raf;
+let ball = { x: 0, y: 0, vx: 0, vy: 0 };
+let tilt = { x: 0, y: 0 };
+let tiltHandler = null;
+
+function initCanvas(){
+  canvas = document.getElementById('cv');
+  canvas.style.display = 'block';
+  resize();
+  window.addEventListener('resize', resize);
+}
+function resize(){
+  const size = Math.min(window.innerWidth - 24, window.innerHeight - 100);
+  W = H = size;
+  canvas.width = size window.devicePixelRatio;
+  canvas.height = size window.devicePixelRatio;
+  canvas.style.width = size + 'px';
+  canvas.style.height = size + 'px';
+  ctx = canvas.getContext('2d');
+  ctx.setTransform(window.devicePixelRatio,0,0,window.devicePixelRatio,0,0);
+}
+
+function startTiltSensor(){
+  if (typeof DeviceOrientationEvent !== 'undefined' &&
+      typeof DeviceOrientationEvent.requestPermission === 'function') {
+    DeviceOrientationEvent.requestPermission().then(r => {
+      if (r === 'granted') window.addEventListener('deviceorientation', onTilt);
+      else useTouchFallback();
+    }).catch(useTouchFallback);
+  } else {
+    window.addEventListener('deviceorientation', onTilt);
+  }
+
+  function onTilt(e){
+    // gamma: -90..90 (наклон влево-вправо), beta: -180..180 (вперёд-назад)
+    tilt.x = (e.gamma || 0) / 90;
+    tilt.y = ((e.beta || 0) - 45) / 90; // 45° — телефон в руке
+    if (Math.abs(e.gamma||0) + Math.abs(e.beta||0) < 1 && !e.gamma) useTouchFallback();
+  }
+}
+
+/ Fallback для десктопа / iOS без разрешения /
+let touchEnabled = false;
+function useTouchFallback(){
+  if (touchEnabled) return;
+  touchEnabled = true;
+  const target = canvas;
+  const setDir = (t) => {
+    const r = target.getBoundingClientRect();
+    const cx = r.left + r.width/2, cy = r.top + r.height/2;
+    tilt.x = (t.clientX - cx) / (r.width/2);
+    tilt.y = (t.clientY - cy) / (r.height/2);
+  };
+  target.addEventListener('pointerdown', e => { setDir(e); target.setPointerCapture(e.pointerId); });
+  target.addEventListener('pointermove', e => { if (e.buttons || e.pointerType==='touch') setDir(e); });
+  target.addEventListener('pointerup', () => { tilt.x = tilt.y = 0; });
+}
+
+function startLevel1(){
+  document.querySelectorAll('.screen').forEach(s => s.style.display='none');
+  document.getElementById('hud').style.display = 'flex';
+  document.getElementById('lvl').textContent = '1';
+  initCanvas();
+  cancelAnimationFrame(raf);
+  ball = { x: L1.start.x, y: L1.start.y, vx: 0, vy: 0 };
+  tilt = { x: 0, y: 0 };
+  startTiltSensor();
+  loopLevel1();
+  startTimer();
+}
+
+function loopLevel1(){
+  if (!ball) return;
+  const dt = 1/60;
+  const acc = 260; // сила гравитации по наклону
+  ball.vx += tilt.x acc dt;
+  ball.vy += tilt.y acc dt;
+  ball.vx = 0.94; ball.vy = 0.94;
+  ball.x += ball.vx dt;
+  ball.y += ball.vy dt;
+
+  // столкновение со стенами (просто отскок)
+  for (const w of L1.walls){
+    if (ball.x + L1.R > w0 && ball.x - L1.R < w0+w2 &&
+        ball.y + L1.R > w1 && ball.y - L1.R < w1+w3){
+      // минимальный выход
+      const overlapLeft = (ball.x + L1.R) - w0;
+      const overlapRight = (w0+w2) - (ball.x - L1.R);
+      const overlapTop = (ball.y + L1.R) - w1;
+      const overlapBottom = (w1+w3) - (ball.y - L1.R);
+      const min = Math.min(overlapLeft, overlapRight, overlapTop, overlapBottom);
+      if (min === overlapLeft) { ball.x -= overlapLeft; ball.vx = -Math.abs(ball.vx)0.4; }
+      else if (min === overlapRight) { ball.x += overlapRight; ball.vx = Math.abs(ball.vx)0.4; }
+      else if (min === overlapTop) { ball.y -= overlapTop; ball.vy = -Math.abs(ball.vy)0.4; }
+      else { ball.y += overlapBottom;ball.vy = Math.abs(ball.vy)0.4; }
+    }
+  }
+
+  // победа?
+  const gx = L1.goal.x, gy = L1.goal.y;
+  if (Math.hypot(ball.x-gx, ball.y-gy) < 4){
+    cancelAnimationFrame(raf);
+    winLevel1();
+    return;
+  }
+
+  drawLevel1();
+  raf = requestAnimationFrame(loopLevel1);
+}function drawLevel1(){
+  const s = W / 100;
+  ctx.clearRect(0,0,W,H);
+  // стены
+  ctx.fillStyle = '#2a4a6b';
+  for (const w of L1.walls){
+    ctx.fillRect(w[0]*s, w[1]*s, w[2]*s, w[3]*s);
+  }
+  // финиш
+  ctx.fillStyle = '#e74c3c';
+  ctx.beginPath();
+  ctx.arc(L1.goal.x*s, L1.goal.y*s, 4*s, 0, Math.PI*2);
+  ctx.fill();
+  // снежинка
+  drawSnowflake(ball.x*s, ball.y*s, L1.R*s);
+}
+
+function drawSnowflake(x, y, r){
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 2;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 6; i++){
+    ctx.rotate(Math.PI/3);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -r);
+    ctx.moveTo(0, -r*0.6);
+    ctx.lineTo(-r*0.35, -r*0.85);
+    ctx.moveTo(0, -r*0.6);
+    ctx.lineTo(r*0.35, -r*0.85);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function winLevel1(){
+  showNext('Уровень 1 пройден!', startLevel2);
+}
+
+/* =========================================================
+   УРОВЕНЬ 2: Пазл из фото
+   ========================================================= */
+
+let puzzleState = null;
+
+function startLevel2(){
+  document.querySelectorAll('.screen').forEach(s => s.style.display='none');
+  document.getElementById('lvl').textContent = '2';
+  canvas.style.display = 'none';
+  buildPuzzleUI();
+  startTimer();
+}
+
+function buildPuzzleUI(){
+  // экран выбора фото
+  const scr = document.createElement('div');
+  scr.className = 'screen';
+  scr.id = 'puzzleReadyScreen';
+  scr.innerHTML = `
+    <div class="em">🧩</div>
+    <h1>Собери пазл</h1>
+    <p>Выбери фото с телефона или используй стандартную картинку.</p>
+    <button id="pickFileBtn">📷 Выбрать фото</button>
+    <button onclick="startPuzzle(null)" style="background:#3498db;color:#fff">Без фото</button>
+    <input type="file" id="fileInput" accept="image/*">
+  `;
+  document.body.appendChild(scr);
+  document.getElementById('pickFileBtn').onclick = () =>
+    document.getElementById('fileInput').click();
+  document.getElementById('fileInput').onchange = (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const r = new FileReader();
+    r.onload = () => startPuzzle(r.result);
+    r.readAsDataURL(f);
+  };
+}
+
+function startPuzzle(imageDataUrl){
+  document.getElementById('puzzleReadyScreen').remove();
+
+  const scr = document.createElement('div');
+  scr.className = 'screen';
+  scr.id = 'puzzleScreen';
+  scr.style.background = '#0b1a2b';
+  scr.innerHTML = `<h1>Собери пазл 3×3</h1>
+    <p>Нажимай на две плитки — они поменяются местами.</p>
+    <div id="puzzleGrid"></div>`;
+  document.body.appendChild(scr);
+
+  const grid = document.getElementById('puzzleGrid');
+  const size = Math.min(window.innerWidth - 48, window.innerHeight - 200);
+  grid.style.width = size + 'px';
+  grid.style.height = size + 'px';
+  grid.style.gridTemplateColumns = 'repeat(3, 1fr)';
+
+  const img = imageDataUrl || generateDefaultImage();
+  const N = 3;
+  let positions = [...Array(N*N).keys()]; // решение: [0,1,2,...,8]
+  let shown = [...positions];
+
+  // Перемешать (гарантируем нерешённое)
+  do { shuffle(shown); } while (isSolved(shown) && N > 1);
+
+  let selected = -1;
+  let clickCount = 0;
+
+  function bgStyle(pieceIdx){
+    const N = 3;
+    const col = pieceIdx % N;
+    const row = Math.floor(pieceIdx / N);
+    const px = (col / (N-1)) * 100;
+    const py = (row / (N-1)) * 100;
+    return `background-image:url('${img}');background-size:${N*100}% ${N*100}%;
+            background-position:${px}% ${py}%`;
+  }
+
+  function render(){
+    grid.innerHTML = '';
+    shown.forEach((pieceIdx, i) => {
+      const d = document.createElement('div');
+      d.style.cssText = bgStyle(pieceIdx);
+      if (i === selected) d.classList.add('sel');
+      d.onclick = () => clickPiece(i);
+      grid.appendChild(d);
+    });
+  }
+
+  function clickPiece(i){
+    if (selected === -1){
+      selected = i;
+      render();
+      return;
+    }
+    if (selected === i){ selected = -1; render(); return; }// swap
+    [shown[selected], shown[i]] = [shown[i], shown[selected]];
+    clickCount++;
+    selected = -1;
+    render();
+
+    if (isSolved(shown)){
+      setTimeout(() => {
+        document.getElementById('puzzleScreen').remove();
+        // Очищаем resource: canvas уже скрыт, но canvas.style.display = 'none'
+        showNext('Уровень 2 пройден!', startLevel3);
+      }, 250);
+    }
+  }
+
+  render();
+}
+
+function isSolved(arr){
+  for (let i=0;i<arr.length;i++) if (arr[i] !== i) return false;
+  return true;
+}
+function shuffle(a){
+  for (let i=a.length-1;i>0;i--){
+    const j = Math.floor(Math.random()*(i+1));
+    [a[i],a[j]]=[a[j],a[i]];
+  }
+}
+
+function generateDefaultImage(){
+  // SVG data-URL с новогодним рисунком
+  const svg = `
+  <svg xmlns="http://www.w3.org/2000/svg" width="600" height="600">
+    <defs>
+      <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#12294a"/>
+        <stop offset="1" stop-color="#0b1a2b"/>
+      </linearGradient>
+    </defs>
+    <rect width="600" height="600" fill="url(#bg)"/>
+    <circle cx="300" cy="180" r="60" fill="#ffe066"/>
+    <polygon points="300,240 200,460 400,460" fill="#2ecc71"/>
+    <polygon points="300,320 220,500 380,500" fill="#27ae60"/>
+    <rect x="285" y="500" width="30" height="60" fill="#8b5a2b"/>
+    <circle cx="120" cy="120" r="4" fill="#fff"/>
+    <circle cx="480" cy="180" r="5" fill="#fff"/>
+    <circle cx="80" cy="400" r="3" fill="#fff"/>
+    <circle cx="540" cy="420" r="4" fill="#fff"/>
+    <text x="300" y="580" font-size="40" text-anchor="middle" fill="#fff" font-family="system-ui">🎄 2025</text>
+  </svg>`;
+  return 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svg)));
+}
+
+/* =========================================================
+   УРОВЕНЬ 3: Трубы — проведи воду домой
+   ========================================================= */
+
+const N_TILES = 6; // сетка 6×6
+let pipes = []; // {type:'straight'|'corner'|'tee'|'end'|'empty', rot:0..3}
+let pipesStart = { x: 0, y: 0 };
+let pipesGoal = { x: N_TILES-1, y: N_TILES-1 };
+
+/* Соединения по направлениям: N,E,S,W */
+const PIPE_CONN = {
+  straight: [false, true, false, true], // горизонтальная (по умолчанию)
+  corner: [true, true, false, false], // N,E
+  tee: [true, true, true, false], // N,E,S
+  empty: [false,false,false,false]
+};
+
+function rotConn(conns, rot){
+  const out = [false,false,false,false];
+  for (let i=0;i<4;i++) out[(i+rot)%4] = conns[i];
+  return out;
+}
+
+function generatePipes(){
+  pipes = [];
+  for (let y=0;y<N_TILES;y++){
+    for (let x=0;x<N_TILES;x++){
+      const rnd = Math.random();
+      let type = rnd < 0.4 ? 'straight' : rnd < 0.85 ? 'corner' : 'tee';
+      pipes.push({ type, rot: Math.floor(Math.random()*4) });
+    }
+  }
+  // Прокладываем гарантированный путь от старта к финишу (ломаной змейкой)
+  guaranteePath();
+}
+
+function guaranteePath(){
+  // простой путь: вправо по верхней, вниз по правой
+  for (let x=0;x<N_TILES;x++){
+    const i = 0*N_TILES + x;
+    pipes[i] = { type: x===N_TILES-1 ? 'corner':'straight',
+                 rot: x===N_TILES-1 ? 1:0 };
+  }
+  for (let y=1;y<N_TILES;y++){
+    const i = y*N_TILES + (N_TILES-1);
+    pipes[i] = { type: y===N_TILES-1 ? 'corner':'straight',
+                 rot: y===N_TILES-1 ? 0:1 };
+  }
+  // Перемешаем остальные (кроме старта и финиша)
+  for (let y=0;y<N_TILES;y++){
+    for (let x=0;x<N_TILES;x++){
+      if (x===0 && y===0) continue; // старт
+      if (x===N_TILES-1 && y===N_TILES-1) continue; // финиш
+      // первые ходы не трогаем (верхний ряд и правый столбец) — чтобы путь сохранился
+      if (y===0 || x===N_TILES-1) continue;
+      const rnd = Math.random();
+      pipes[y*N_TILES+x] = {
+        type: rnd<0.35?'straight':rnd<0.9?'corner':'tee',
+        rot: Math.floor(Math.random()*4)
+      };
+    }
+  }
+}function startLevel3(){
+  document.querySelectorAll('.screen').forEach(s => s.style.display='none');
+  document.getElementById('lvl').textContent = '3';
+  initCanvas();
+  generatePipes();
+  drawPipes();
+  startTimer();
+  canvas.onclick = null;
+  canvas.addEventListener('pointerdown', onPipeClick);
+}
+
+function drawPipes(){
+  const s = W / NTILES;
+  ctx.clearRect(0,0,W,H);
+  ctx.fillStyle = '#0f2438';
+  ctx.fillRect(0,0,W,H);
+
+  for (let y=0;y<NTILES;y++){
+    for (let x=0;x<NTILES;x++){
+      const p = pipes[y*NTILES+x];
+      const cx = xs + s/2;
+      const cy = ys + s/2;
+      // подложка
+      ctx.fillStyle = '#15293f';
+      ctx.fillRect(xs+2, ys+2, s-4, s-4);
+      // труба
+      if (p.type !== 'empty'){
+        drawPipePiece(cx, cy, s, p);
+      }
+      // старт/финиш
+      if (x===0 && y===0){
+        ctx.fillStyle = '#e74c3c';
+        ctx.beginPath(); ctx.arc(cx, cy, s0.18, 0, Math.PI2); ctx.fill();
+        ctx.fillStyle = '#fff'; ctx.font = ${s*0.18}px sans-serif;
+        ctx.textAlign='center'; ctx.textBaseline='middle';
+        ctx.fillText('🔥', cx, cy);
+      }
+      if (x===NTILES-1 && y===NTILES-1){
+        ctx.fillStyle = '#2ecc71';
+        ctx.beginPath(); ctx.arc(cx, cy, s0.18, 0, Math.PI2); ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.fillText('🏠', cx, cy);
+      }
+    }
+  }
+}
+
+function drawPipePiece(cx, cy, s, p){
+  const conns = rotConn(PIPECONN[p.type], p.rot);
+  ctx.save();
+  ctx.strokeStyle = '#7fd7ff';
+  ctx.lineWidth = s * 0.18;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const half = s/2;
+  const arm = half * 0.9;
+
+  // центр
+  const pts = [];
+  if (conns[0]) pts.push([cx, cy - arm]); // N
+  if (conns[1]) pts.push([cx + arm, cy]); // E
+  if (conns[2]) pts.push([cx, cy + arm]); // S
+  if (conns[3]) pts.push([cx - arm, cy]); // W
+
+  for (const [px, py] of pts){
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(px, py);
+    ctx.stroke();
+  }
+  // центральный кружок
+  ctx.fillStyle = '#7fd7ff';
+  ctx.beginPath(); ctx.arc(cx, cy, s*0.13, 0, Math.PI*2); ctx.fill();
+  ctx.restore();
+}
+
+function onPipeClick(e){
+  const r = canvas.getBoundingClientRect();
+  const s = W / NTILES;
+  const x = Math.floor((e.clientX - r.left) / s);
+  const y = Math.floor((e.clientY - r.top) / s);
+  if (x<0||y<0||x>=NTILES||y>=NTILES) return;
+  if (x===0 && y===0) return; // старт не крутим
+  if (x===NTILES-1 && y===NTILES-1) return; // финиш не крутим
+  const p = pipesy*N_TILES+x;
+  p.rot = (p.rot + 1) % 4;
+  drawPipes();
+  if (checkPipePath()){
+    canvas.removeEventListener('pointerdown', onPipeClick);
+    setTimeout(() => {
+      canvas.style.display = 'none';
+      showNext('Уровень 3 пройден!', winAll);
+    }, 300);
+  }
+}
+
+function checkPipePath(){
+  // BFS от старта по соединениям
+  const visited = new Set();
+  const queue = [0,0];
+  const dirs = [-1,0,'W','E',1,0,'E','W',0,-1,'N','S',0,1,'S','N'];
+  const idxOf = {N:0,E:1,S:2,W:3};
+
+  while (queue.length){
+    const x,y = queue.shift();
+    const key = yN_TILES + x;
+    if (visited.has(key)) continue;
+    visited.add(key);
+
+    if (x===N_TILES-1 && y===N_TILES-1) return true;
+
+    const here = pipes[key];
+    const hereConns = rotConn(PIPE_CONN[here.type], here.rot);
+
+    for (const [dx,dy,myDir,theirDir] of dirs){
+      const nx = x+dx, ny = y+dy;
+      if (nx<0||ny<0||nx>=N_TILES||ny>=N_TILES) continue;
+      if (!hereConns[idxOf[myDir]]) continue;
+      const nb = pipes[nyNTILES+nx];
+      const nbConns = rotConn(PIPECONNnb.type, nb.rot);
+      if (!nbConnsidxOf[theirDir]) continue;
+      queue.push(nx,ny);
+    }
+  }
+  return false;
+}
+
+/ =========================================================
+   ОБЩИЕ: таймер, переходы
+   ========================================================= /let timerStart = 0, timerInt = null;
+function startTimer(){
+  if (timerInt) clearInterval(timerInt);
+  if (!timerStart) timerStart = Date.now();
+  timerInt = setInterval(() => {
+    const sec = ((Date.now() - timerStart) / 1000).toFixed(1);
+    document.getElementById('timer').textContent = sec + ' с';
+  }, 100);
+}
+
+function showNext(title, onNext){
+  document.getElementById('nextTitle').textContent = title;
+  document.getElementById('nextScreen').style.display = 'flex';
+  const btn = document.getElementById('nextBtn');
+  btn.onclick = () => {
+    document.getElementById('nextScreen').style.display = 'none';
+    onNext();
+  };
+  // на случай случайного повторного клика
+  btn.disabled = false;
+}
+
+function winAll(){
+  clearInterval(timerInt);
+  document.getElementById('hud').style.display = 'none';
+  canvas.style.display = 'none';
+  const total = ((Date.now() - timerStart) / 1000).toFixed(1);
+  document.getElementById('winTime').textContent = `Общее время: ${total} с`;
+  document.getElementById('winScreen').style.display = 'flex';
+}
+</script>
+<script src="sw.js"></script>
+</body>
+</html>
+```
+
+---
